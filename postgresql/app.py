@@ -1,9 +1,12 @@
-from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+import hmac
+import os
 import re
 from typing import Annotated, Literal
 
 import phonenumbers
+from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi import Header
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from phonenumbers import NumberParseException, PhoneNumberFormat, PhoneNumberType
 from pydantic import (
     BaseModel,
@@ -61,7 +64,23 @@ def commit_employee_changes(db: Session) -> None:
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
 )
-def register_user(user_data: UserCreate, db: Session = Depends(get_db)):
+def register_user(
+    user_data: UserCreate,
+    db: Session = Depends(get_db),
+    admin_invite_key: str | None = Header(default=None, alias="X-Admin-Invite-Key"),
+):
+    if user_data.role == "admin":
+        expected_key = os.getenv("ADMIN_INVITE_KEY")
+        if (
+            not expected_key
+            or not admin_invite_key
+            or not hmac.compare_digest(admin_invite_key, expected_key)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="A valid admin invite key is required to create an admin account",
+            )
+
     email = str(user_data.email)
     existing_user = db.scalar(select(UserDB).where(UserDB.email == email))
 
@@ -74,6 +93,7 @@ def register_user(user_data: UserCreate, db: Session = Depends(get_db)):
     user = UserDB(
         email=email,
         hashed_password=hash_password(user_data.password),
+        role=user_data.role,
     )
     db.add(user)
 
@@ -153,6 +173,15 @@ def get_current_user(
 
 @app.get("/auth/me", response_model=UserResponse)
 def read_current_user(current_user: UserDB = Depends(get_current_user)):
+    return current_user
+
+
+def require_admin(current_user: UserDB = Depends(get_current_user)) -> UserDB:
+    if current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin role required",
+        )
     return current_user
 
 
@@ -445,7 +474,7 @@ def patch_employee(
 # DELETE: remove an employee by ID
 @app.delete(
     "/employees/{employee_id}",
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_admin)],
 )
 def delete_employee(employee_id: int, db: Session = Depends(get_db)):
     employee = db.get(EmployeeDB, employee_id)
