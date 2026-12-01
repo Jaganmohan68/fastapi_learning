@@ -1,4 +1,4 @@
-from sqlalchemy import CheckConstraint, Column, Integer, String
+from sqlalchemy import Boolean, CheckConstraint, Column, Integer, String
 from .database import Base
 
 
@@ -19,4 +19,13 @@ class EmployeeDB(Base):
     emp_email = Column(String(254), nullable=True, unique=True, index=True)
     phone_number = Column(String(20), nullable=True, unique=True, index=True)
     work_type = Column(String(30), nullable=True)
+
+
+class UserDB(Base):
+    __tablename__ = "users"
+
+    user_id = Column(Integer, primary_key=True, index=True)
+    email = Column(String(254), nullable=False, unique=True, index=True)
+    hashed_password = Column(String(255), nullable=False)
+    is_active = Column(Boolean, nullable=False, default=True)
     

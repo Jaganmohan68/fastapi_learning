@@ -1,4 +1,5 @@
 from fastapi import Depends, FastAPI, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 import re
 from typing import Annotated, Literal
 
@@ -16,10 +17,18 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .auth_schemas import TokenResponse, UserCreate, UserResponse
 from .database import get_db
-from .models import EmployeeDB
+from .models import EmployeeDB, UserDB
+from .security import (
+    create_access_token,
+    decode_access_token,
+    hash_password,
+    verify_password,
+)
 
 app = FastAPI(title="Employee API with PostgreSQL")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
 
 NonEmptyText = Annotated[
     str,
@@ -45,6 +54,106 @@ def commit_employee_changes(db: Session) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail="Employee ID, email, or phone number already exists",
         ) from exc
+
+
+@app.post(
+    "/auth/register",
+    response_model=UserResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def register_user(user_data: UserCreate, db: Session = Depends(get_db)):
+    email = str(user_data.email)
+    existing_user = db.scalar(select(UserDB).where(UserDB.email == email))
+
+    if existing_user is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        )
+
+    user = UserDB(
+        email=email,
+        hashed_password=hash_password(user_data.password),
+    )
+    db.add(user)
+
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="An account with this email already exists",
+        ) from exc
+
+    db.refresh(user)
+    return user
+
+
+@app.post("/auth/token", response_model=TokenResponse)
+def login_for_access_token(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db),
+):
+    user = db.scalar(select(UserDB).where(UserDB.email == form_data.username))
+
+    if user is None or not verify_password(form_data.password, user.hashed_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is inactive",
+        )
+
+    access_token = create_access_token(subject=user.email)
+    return {"access_token": access_token, "token_type": "bearer"}
+
+
+def get_current_user(
+    token: Annotated[str, Depends(oauth2_scheme)],
+    db: Session = Depends(get_db),
+) -> UserDB:
+    try:
+        payload = decode_access_token(token)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or expired access token",
+            headers={"WWW-Authenticate": "Bearer"},
+        ) from exc
+
+    email = payload.get("sub")
+    if not isinstance(email, str):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid access token subject",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    user = db.scalar(select(UserDB).where(UserDB.email == email))
+    if user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Account for this token no longer exists",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is inactive",
+        )
+
+    return user
+
+
+@app.get("/auth/me", response_model=UserResponse)
+def read_current_user(current_user: UserDB = Depends(get_current_user)):
+    return current_user
 
 
 class EmployeeContactFields(BaseModel):
@@ -139,14 +248,22 @@ class EmployeeResponse(BaseModel):
 
 
 # READ: return all employees
-@app.get("/employees", response_model=list[EmployeeResponse])
+@app.get(
+    "/employees",
+    response_model=list[EmployeeResponse],
+    dependencies=[Depends(get_current_user)],
+)
 def get_employees(db: Session = Depends(get_db)):
     statement = select(EmployeeDB)
     return db.scalars(statement).all()
 
 
 # READ: return one employee by ID
-@app.get("/employees/{employee_id}", response_model=EmployeeResponse)
+@app.get(
+    "/employees/{employee_id}",
+    response_model=EmployeeResponse,
+    dependencies=[Depends(get_current_user)],
+)
 def get_employee(employee_id: int, db: Session = Depends(get_db)):
     employee = db.get(EmployeeDB, employee_id)
 
@@ -164,6 +281,7 @@ def get_employee(employee_id: int, db: Session = Depends(get_db)):
     "/employees",
     response_model=EmployeeResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(get_current_user)],
 )
 def create_employee(employee_data: EmployeeCreate, db: Session = Depends(get_db)):
     existing_employee = db.get(EmployeeDB, employee_data.employee_id)
@@ -205,7 +323,11 @@ def create_employee(employee_data: EmployeeCreate, db: Session = Depends(get_db)
 
 
 # UPDATE: replace all editable fields
-@app.put("/employees/{employee_id}", response_model=EmployeeResponse)
+@app.put(
+    "/employees/{employee_id}",
+    response_model=EmployeeResponse,
+    dependencies=[Depends(get_current_user)],
+)
 def replace_employee(
     employee_id: int,
     employee_data: EmployeeData,
@@ -258,7 +380,11 @@ def replace_employee(
 
 
 # UPDATE: change only the fields provided
-@app.patch("/employees/{employee_id}", response_model=EmployeeResponse)
+@app.patch(
+    "/employees/{employee_id}",
+    response_model=EmployeeResponse,
+    dependencies=[Depends(get_current_user)],
+)
 def patch_employee(
     employee_id: int,
     employee_data: EmployeePatch,
@@ -317,7 +443,10 @@ def patch_employee(
 
 
 # DELETE: remove an employee by ID
-@app.delete("/employees/{employee_id}")
+@app.delete(
+    "/employees/{employee_id}",
+    dependencies=[Depends(get_current_user)],
+)
 def delete_employee(employee_id: int, db: Session = Depends(get_db)):
     employee = db.get(EmployeeDB, employee_id)
 
