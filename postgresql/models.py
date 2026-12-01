@@ -17,6 +17,6 @@ class EmployeeDB(Base):
     salary = Column(Integer, nullable=True)
     location = Column(String, nullable=True)
     emp_email = Column(String(254), nullable=True, unique=True, index=True)
-    phone_number = Column(String(20), nullable=True)
+    phone_number = Column(String(20), nullable=True, unique=True, index=True)
     work_type = Column(String(30), nullable=True)
     
