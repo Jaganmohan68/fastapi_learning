@@ -1,12 +1,9 @@
-import hmac
-import os
 import re
 from typing import Annotated, Literal
 
 import phonenumbers
-from fastapi import Depends, FastAPI, HTTPException, status
-from fastapi import Header
-from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
+from fastapi import Depends, FastAPI, HTTPException, Query, status
+from fastapi.middleware.cors import CORSMiddleware
 from phonenumbers import NumberParseException, PhoneNumberFormat, PhoneNumberType
 from pydantic import (
     BaseModel,
@@ -16,22 +13,36 @@ from pydantic import (
     StringConstraints,
     field_validator,
 )
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .auth_schemas import TokenResponse, UserCreate, UserResponse
 from .database import get_db
 from .models import EmployeeDB, UserDB
-from .security import (
-    create_access_token,
-    decode_access_token,
-    hash_password,
-    verify_password,
-)
+from .routers.auth import get_current_user, require_admin, router as auth_router
+from .routers.files import router as files_router
+from .routers.tasks import router as tasks_router
 
 app = FastAPI(title="Employee API with PostgreSQL")
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
+
+# Local development frontend origins. Add the exact origin of your frontend here.
+allowed_origins = [
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:5173",
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
+app.include_router(auth_router)
+app.include_router(files_router)
+app.include_router(tasks_router)
 
 NonEmptyText = Annotated[
     str,
@@ -57,132 +68,6 @@ def commit_employee_changes(db: Session) -> None:
             status_code=status.HTTP_409_CONFLICT,
             detail="Employee ID, email, or phone number already exists",
         ) from exc
-
-
-@app.post(
-    "/auth/register",
-    response_model=UserResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-def register_user(
-    user_data: UserCreate,
-    db: Session = Depends(get_db),
-    admin_invite_key: str | None = Header(default=None, alias="X-Admin-Invite-Key"),
-):
-    if user_data.role == "admin":
-        expected_key = os.getenv("ADMIN_INVITE_KEY")
-        if (
-            not expected_key
-            or not admin_invite_key
-            or not hmac.compare_digest(admin_invite_key, expected_key)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="A valid admin invite key is required to create an admin account",
-            )
-
-    email = str(user_data.email)
-    existing_user = db.scalar(select(UserDB).where(UserDB.email == email))
-
-    if existing_user is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists",
-        )
-
-    user = UserDB(
-        email=email,
-        hashed_password=hash_password(user_data.password),
-        role=user_data.role,
-    )
-    db.add(user)
-
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this email already exists",
-        ) from exc
-
-    db.refresh(user)
-    return user
-
-
-@app.post("/auth/token", response_model=TokenResponse)
-def login_for_access_token(
-    form_data: OAuth2PasswordRequestForm = Depends(),
-    db: Session = Depends(get_db),
-):
-    user = db.scalar(select(UserDB).where(UserDB.email == form_data.username))
-
-    if user is None or not verify_password(form_data.password, user.hashed_password):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect email or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This account is inactive",
-        )
-
-    access_token = create_access_token(subject=user.email)
-    return {"access_token": access_token, "token_type": "bearer"}
-
-
-def get_current_user(
-    token: Annotated[str, Depends(oauth2_scheme)],
-    db: Session = Depends(get_db),
-) -> UserDB:
-    try:
-        payload = decode_access_token(token)
-    except ValueError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired access token",
-            headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
-
-    email = payload.get("sub")
-    if not isinstance(email, str):
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid access token subject",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-
-    user = db.scalar(select(UserDB).where(UserDB.email == email))
-    if user is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Account for this token no longer exists",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="This account is inactive",
-        )
-
-    return user
-
-
-@app.get("/auth/me", response_model=UserResponse)
-def read_current_user(current_user: UserDB = Depends(get_current_user)):
-    return current_user
-
-
-def require_admin(current_user: UserDB = Depends(get_current_user)) -> UserDB:
-    if current_user.role != "admin":
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Admin role required",
-        )
-    return current_user
 
 
 class EmployeeContactFields(BaseModel):
@@ -276,24 +161,122 @@ class EmployeeResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class EmployeePublicResponse(BaseModel):
+    employee_id: int
+    name: str
+    department: str
+    location: str | None = None
+    work_type: str | None = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class EmployeeListResponse(BaseModel):
+    items: list[EmployeeResponse | EmployeePublicResponse]
+    total: int
+    page: int
+    page_size: int
+    total_pages: int
+
+
 # READ: return all employees
 @app.get(
     "/employees",
-    response_model=list[EmployeeResponse],
+    response_model=EmployeeListResponse,
     dependencies=[Depends(get_current_user)],
 )
-def get_employees(db: Session = Depends(get_db)):
+def get_employees(
+    page: int = Query(default=1, ge=1),
+    page_size: int = Query(default=10, ge=1, le=100),
+    department: str | None = Query(default=None, min_length=1, max_length=100),
+    location: str | None = Query(default=None, min_length=1, max_length=100),
+    work_type: WorkType | None = None,
+    search: str | None = Query(default=None, min_length=1, max_length=100),
+    sort_by: Literal[
+        "employee_id", "name", "department", "salary", "location", "work_type"
+    ] = "employee_id",
+    sort_order: Literal["asc", "desc"] = "asc",
+    db: Session = Depends(get_db),
+    current_user: UserDB = Depends(get_current_user),
+):
     statement = select(EmployeeDB)
-    return db.scalars(statement).all()
+    filters = []
+
+    if department is not None:
+        filters.append(EmployeeDB.department.ilike(department.strip()))
+    if location is not None:
+        filters.append(EmployeeDB.location.ilike(location.strip()))
+    if work_type is not None:
+        filters.append(EmployeeDB.work_type == work_type)
+    if search is not None:
+        search_term = f"%{search.strip()}%"
+        searchable_columns = [
+            EmployeeDB.name,
+            EmployeeDB.department,
+            EmployeeDB.location,
+        ]
+        if current_user.role == "admin":
+            searchable_columns.append(EmployeeDB.emp_email)
+        filters.append(
+            or_(*(column.ilike(search_term) for column in searchable_columns))
+        )
+
+    if filters:
+        statement = statement.where(*filters)
+
+    total = db.scalar(
+        select(func.count()).select_from(statement.subquery())
+    ) or 0
+
+    sort_columns = {
+        "employee_id": EmployeeDB.employee_id,
+        "name": EmployeeDB.name,
+        "department": EmployeeDB.department,
+        "salary": EmployeeDB.salary,
+        "location": EmployeeDB.location,
+        "work_type": EmployeeDB.work_type,
+    }
+    if sort_by == "salary" and current_user.role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only admins can sort employees by salary",
+        )
+    sort_column = sort_columns[sort_by]
+    ordering = sort_column.asc() if sort_order == "asc" else sort_column.desc()
+
+    employees = db.scalars(
+        statement
+        .order_by(ordering)
+        .offset((page - 1) * page_size)
+        .limit(page_size)
+    ).all()
+    if current_user.role == "admin":
+        response_items = [EmployeeResponse.model_validate(employee) for employee in employees]
+    else:
+        response_items = [
+            EmployeePublicResponse.model_validate(employee) for employee in employees
+        ]
+
+    total_pages = (total + page_size - 1) // page_size
+    return {
+        "items": response_items,
+        "total": total,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": total_pages,
+    }
 
 
 # READ: return one employee by ID
 @app.get(
     "/employees/{employee_id}",
-    response_model=EmployeeResponse,
-    dependencies=[Depends(get_current_user)],
+    response_model=EmployeeResponse | EmployeePublicResponse,
 )
-def get_employee(employee_id: int, db: Session = Depends(get_db)):
+def get_employee(
+    employee_id: int,
+    db: Session = Depends(get_db),
+    current_user: UserDB = Depends(get_current_user),
+):
     employee = db.get(EmployeeDB, employee_id)
 
     if employee is None:
@@ -302,7 +285,9 @@ def get_employee(employee_id: int, db: Session = Depends(get_db)):
             detail="Employee not found",
         )
 
-    return employee
+    if current_user.role == "admin":
+        return EmployeeResponse.model_validate(employee)
+    return EmployeePublicResponse.model_validate(employee)
 
 
 # CREATE: add a new employee
@@ -310,7 +295,7 @@ def get_employee(employee_id: int, db: Session = Depends(get_db)):
     "/employees",
     response_model=EmployeeResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_admin)],
 )
 def create_employee(employee_data: EmployeeCreate, db: Session = Depends(get_db)):
     existing_employee = db.get(EmployeeDB, employee_data.employee_id)
@@ -355,7 +340,7 @@ def create_employee(employee_data: EmployeeCreate, db: Session = Depends(get_db)
 @app.put(
     "/employees/{employee_id}",
     response_model=EmployeeResponse,
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_admin)],
 )
 def replace_employee(
     employee_id: int,
@@ -412,7 +397,7 @@ def replace_employee(
 @app.patch(
     "/employees/{employee_id}",
     response_model=EmployeeResponse,
-    dependencies=[Depends(get_current_user)],
+    dependencies=[Depends(require_admin)],
 )
 def patch_employee(
     employee_id: int,
@@ -489,3 +474,4 @@ def delete_employee(employee_id: int, db: Session = Depends(get_db)):
     db.commit()
 
     return {"message": "Employee deleted successfully"}
+

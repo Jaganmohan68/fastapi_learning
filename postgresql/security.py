@@ -6,7 +6,25 @@ from pwdlib import PasswordHash
 
 password_hash = PasswordHash.recommended()
 JWT_ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_MINUTES = 30
+
+try:
+    ACCESS_TOKEN_EXPIRE_MINUTES = int(
+        os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
+    )
+except ValueError as exc:
+    raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be a whole number") from exc
+
+if ACCESS_TOKEN_EXPIRE_MINUTES < 1:
+    raise RuntimeError("ACCESS_TOKEN_EXPIRE_MINUTES must be at least 1")
+
+
+def _get_secret_key() -> str:
+    secret_key = os.getenv("SECRET_KEY")
+    if not secret_key:
+        raise RuntimeError("Set the SECRET_KEY environment variable before using authentication")
+    if len(secret_key.encode("utf-8")) < 32:
+        raise RuntimeError("SECRET_KEY must contain at least 32 bytes; generate a random key")
+    return secret_key
 
 
 def hash_password(password: str) -> str:
@@ -18,10 +36,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 
 def create_access_token(subject: str) -> str:
-    secret_key = os.getenv("SECRET_KEY")
-    if not secret_key:
-        raise RuntimeError("Set the SECRET_KEY environment variable before login")
-
+    secret_key = _get_secret_key()
     expires_at = datetime.now(timezone.utc) + timedelta(
         minutes=ACCESS_TOKEN_EXPIRE_MINUTES
     )
@@ -30,12 +45,14 @@ def create_access_token(subject: str) -> str:
 
 
 def decode_access_token(token: str) -> dict:
-    secret_key = os.getenv("SECRET_KEY")
-    if not secret_key:
-        raise RuntimeError("Set the SECRET_KEY environment variable before login")
-
+    secret_key = _get_secret_key()
     try:
-        return jwt.decode(token, secret_key, algorithms=[JWT_ALGORITHM])
+        return jwt.decode(
+            token,
+            secret_key,
+            algorithms=[JWT_ALGORITHM],
+            options={"require": ["exp", "sub"]},
+        )
     except jwt.InvalidTokenError as exc:
         raise ValueError("Invalid or expired access token") from exc
 

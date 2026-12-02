@@ -1,4 +1,14 @@
-from sqlalchemy import Boolean, CheckConstraint, Column, Integer, String
+from sqlalchemy import (
+    Boolean,
+    CheckConstraint,
+    Column,
+    DateTime,
+    ForeignKey,
+    Integer,
+    LargeBinary,
+    String,
+    func,
+)
 from .database import Base
 
 
@@ -32,4 +42,27 @@ class UserDB(Base):
     hashed_password = Column(String(255), nullable=False)
     is_active = Column(Boolean, nullable=False, default=True)
     role = Column(String(20), nullable=False, default="user", server_default="user")
+
+
+class UploadedFileDB(Base):
+    __tablename__ = "uploaded_files"
+    __table_args__ = (
+        CheckConstraint(
+            "size_bytes > 0 AND size_bytes <= 5242880",
+            name="ck_uploaded_files_size_bytes",
+        ),
+    )
+
+    file_id = Column(Integer, primary_key=True)
+    owner_user_id = Column(
+        Integer,
+        ForeignKey("users.user_id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    original_filename = Column(String(255), nullable=False)
+    content_type = Column(String(100), nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    file_data = Column(LargeBinary, nullable=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
     
