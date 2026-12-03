@@ -14,7 +14,7 @@ from fastapi import (
 from sqlalchemy.orm import Session
 
 from ..database import get_db
-from ..models import UploadedFileDB, UserDB
+from ..models import EmployeeDB, UploadedFileDB, UserDB
 from .auth import get_current_user
 
 router = APIRouter(prefix="/files", tags=["File handling"])
@@ -135,4 +135,34 @@ def download_file(
                 f"attachment; filename*=UTF-8''{quote(uploaded_file.original_filename, safe='')}"
             )
         },
+    )
+
+
+@router.get("/{file_id}/preview")
+def preview_profile_photo(
+    file_id: int,
+    current_user: UserDB = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    uploaded_file = db.get(UploadedFileDB, file_id)
+    if uploaded_file is None or uploaded_file.content_type not in {"image/png", "image/jpeg"}:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Photo not found")
+
+    is_employee_photo = (
+        db.query(EmployeeDB.employee_id)
+        .filter(EmployeeDB.profile_photo_file_id == file_id)
+        .first()
+        is not None
+    )
+    if (
+        not is_employee_photo
+        and uploaded_file.owner_user_id != current_user.user_id
+        and current_user.role != "admin"
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="You are not allowed to view this photo")
+
+    return Response(
+        content=uploaded_file.file_data,
+        media_type=uploaded_file.content_type,
+        headers={"Content-Disposition": "inline"},
     )

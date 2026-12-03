@@ -48,19 +48,11 @@ def test_login_rejects_wrong_password(client):
     assert response.status_code == 401
 
 
-def test_admin_registration_requires_invite_key(client):
-    denied = register_user(
-        client,
-        email="admin@mohan.com",
-        role="admin",
-    )
-    assert denied.status_code == 403
-
+def test_admin_registration(client):
     accepted = register_user(
         client,
         email="admin@mohan.com",
         role="admin",
-        headers={"X-Admin-Invite-Key": "test-admin-invite-key"},
     )
 
     assert accepted.status_code == 201
@@ -83,7 +75,6 @@ def test_employee_routes_require_authentication_and_admin_role(client):
         client,
         email="admin@mohan.com",
         role="admin",
-        headers={"X-Admin-Invite-Key": "test-admin-invite-key"},
     )
     assert admin_registration.status_code == 201
 

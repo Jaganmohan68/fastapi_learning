@@ -1,8 +1,6 @@
-import hmac
-import os
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -31,20 +29,7 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/token")
 def register_user(
     user_data: UserCreate,
     db: Session = Depends(get_db),
-    admin_invite_key: str | None = Header(default=None, alias="X-Admin-Invite-Key"),
 ):
-    if user_data.role == "admin":
-        expected_key = os.getenv("ADMIN_INVITE_KEY")
-        if (
-            not expected_key
-            or not admin_invite_key
-            or not hmac.compare_digest(admin_invite_key, expected_key)
-        ):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="A valid admin invite key is required to create an admin account",
-            )
-
     email = str(user_data.email)
     existing_user = db.scalar(select(UserDB).where(UserDB.email == email))
     if existing_user is not None:

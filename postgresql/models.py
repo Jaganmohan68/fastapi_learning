@@ -21,7 +21,7 @@ class EmployeeDB(Base):
         ),
     )
 
-    employee_id = Column(Integer, primary_key=True, index=True)
+    employee_id = Column(Integer, primary_key=True, index=True, autoincrement=True)
     name = Column(String, nullable=False)
     department = Column(String, nullable=False)
     salary = Column(Integer, nullable=True)
@@ -29,6 +29,12 @@ class EmployeeDB(Base):
     emp_email = Column(String(254), nullable=True, unique=True, index=True)
     phone_number = Column(String(20), nullable=True, unique=True, index=True)
     work_type = Column(String(30), nullable=True)
+    profile_photo_file_id = Column(
+        Integer,
+        ForeignKey("uploaded_files.file_id", ondelete="SET NULL"),
+        nullable=True,
+        unique=True,
+    )
 
 
 class UserDB(Base):

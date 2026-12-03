@@ -66,7 +66,7 @@ def commit_employee_changes(db: Session) -> None:
         db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Employee ID, email, or phone number already exists",
+            detail="Employee email or phone number already exists",
         ) from exc
 
 
@@ -83,7 +83,7 @@ class EmployeeContactFields(BaseModel):
         domain = str(value).rsplit("@", 1)[1].casefold()
         if domain != "mohan.com":
             raise ValueError("Email must use the @mohan.com company domain")
-
+    
         return value
 
     @field_validator("phone_number")
@@ -133,9 +133,9 @@ class EmployeeData(EmployeeContactFields):
     emp_email: EmailStr
 
 
-# Data required to create an employee; the client supplies the ID
 class EmployeeCreate(EmployeeData):
-    employee_id: int = Field(gt=0)
+    profile_photo_file_id: int | None = Field(default=None, gt=0)
+    model_config = ConfigDict(extra="forbid")
 
 
 # Data accepted when partially updating an employee
@@ -158,6 +158,7 @@ class EmployeeResponse(BaseModel):
     emp_email: str | None = None
     phone_number: str | None = None
     work_type: str | None = None
+    profile_photo_file_id: int | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -167,6 +168,7 @@ class EmployeePublicResponse(BaseModel):
     department: str
     location: str | None = None
     work_type: str | None = None
+    profile_photo_file_id: int | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -295,17 +297,12 @@ def get_employee(
     "/employees",
     response_model=EmployeeResponse,
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(require_admin)],
 )
-def create_employee(employee_data: EmployeeCreate, db: Session = Depends(get_db)):
-    existing_employee = db.get(EmployeeDB, employee_data.employee_id)
-
-    if existing_employee is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Employee ID already exists",
-        )
-
+def create_employee(
+    employee_data: EmployeeCreate,
+    db: Session = Depends(get_db),
+    current_user: UserDB = Depends(require_admin),
+):
     existing_email = db.scalar(
         select(EmployeeDB).where(EmployeeDB.emp_email == str(employee_data.emp_email))
     )
@@ -327,12 +324,59 @@ def create_employee(employee_data: EmployeeCreate, db: Session = Depends(get_db)
         )
 
     employee_values = employee_data.model_dump()
+    photo_file_id = employee_values.get("profile_photo_file_id")
+    if photo_file_id is not None:
+        from .models import UploadedFileDB
+
+        photo_file = db.get(UploadedFileDB, photo_file_id)
+        if (
+            photo_file is None
+            or photo_file.content_type not in {"image/png", "image/jpeg"}
+            or photo_file.owner_user_id != current_user.user_id
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Profile photo must be an image uploaded by this admin",
+            )
     employee_values["emp_email"] = str(employee_data.emp_email)
     employee = EmployeeDB(**employee_values)
     db.add(employee)
     commit_employee_changes(db)
     db.refresh(employee)
 
+    return employee
+
+
+@app.put(
+    "/employees/{employee_id}/profile-photo",
+    response_model=EmployeeResponse,
+)
+def update_employee_profile_photo(
+    employee_id: int,
+    photo_file_id: int = Query(gt=0),
+    db: Session = Depends(get_db),
+    current_user: UserDB = Depends(require_admin),
+):
+    from .models import UploadedFileDB
+
+    employee = db.get(EmployeeDB, employee_id)
+    if employee is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found")
+
+    photo_file = db.get(UploadedFileDB, photo_file_id)
+    if (
+        photo_file is None
+        or photo_file.content_type not in {"image/png", "image/jpeg"}
+        or photo_file.owner_user_id != current_user.user_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Profile photo must be an image uploaded by this admin",
+        )
+
+    employee.profile_photo_file_id = photo_file_id
+    commit_employee_changes(db)
+    db.refresh(employee)
     return employee
 
 

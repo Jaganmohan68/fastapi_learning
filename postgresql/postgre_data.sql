@@ -34,9 +34,17 @@ SET role = 'admin'
 WHERE email = 'mohan@mohan.com'
 RETURNING email, role;
 
+EXPLAIN (ANALYZE, BUFFERS)
+SELECT employee_id, name, department, location, work_type
+FROM employees
+WHERE department ILIKE 'IT'
+ORDER BY name ASC
+LIMIT 10 OFFSET 0;
 
 select * from users;
 
 select * from employees;
 
 select * from uploaded_files;
+
+select * from alembic_version;

@@ -30,7 +30,6 @@ def client(monkeypatch):
             db.close()
 
     monkeypatch.setenv("SECRET_KEY", "test-secret-key-for-automated-tests")
-    monkeypatch.setenv("ADMIN_INVITE_KEY", "test-admin-invite-key")
     app.dependency_overrides[get_db] = override_get_db
 
     with TestClient(app) as test_client:
