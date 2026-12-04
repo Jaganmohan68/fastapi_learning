@@ -4,6 +4,3 @@ Databases → fastapi_employees → Schemas → public → Tables in pgAdmin
 
 # to run the backend application:- uvicorn postgresql.app:app --reload
 # to run the frontend application:- npm run dev (cd "C:\Users\JAGAN MOHAN\Downloads\FastAPI\Learning_FastAPI\frontend")
-
-
-
